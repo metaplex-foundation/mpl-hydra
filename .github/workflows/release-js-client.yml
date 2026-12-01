@@ -1,25 +1,59 @@
 name: Release JS Client
 
-# Tags and releases the JS client once the pull request opened by
-# publish-js-client is merged.
-
 on:
   pull_request:
-    types: [closed]
-    branches: [main]
-
-permissions: {}
+    types:
+      - closed
+    branches:
+      - main
 
 jobs:
-  release:
-    name: JS client
-    if: |
-      github.event.pull_request.merged == true
-      && startsWith(github.event.pull_request.head.ref, 'release/js-client-')
-      && github.event.pull_request.head.repo.full_name == github.repository
-    uses: metaplex-foundation/actions/.github/workflows/release-js-client.yml@e254cd631b3f153962713348579b5080ccc74cd2 # v2.1.1
+  tag_and_release:
+    if: >
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'release/js-client-v')
+    runs-on: ubuntu-latest
     permissions:
       contents: write
-    with:
-      merge_commit_sha: ${{ github.event.pull_request.merge_commit_sha }}
-      head_ref: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - name: Git checkout
+        uses: actions/checkout@v4
+
+      - name: Load environment variables
+        run: |
+          grep -E '^(NODE_VERSION)=' .github/.env >> "$GITHUB_ENV"
+
+      - name: Install Node.js
+        uses: metaplex-foundation/actions/install-node-with-pnpm@v1
+        with:
+          version: ${{ env.NODE_VERSION }}
+          cache: false
+
+      - name: Read package version
+        id: pkg
+        working-directory: ./clients/js
+        run: |
+          set -euo pipefail
+          VERSION=$(pnpm pkg get version | tr -d '"')
+
+          if [ -z "$VERSION" ]; then
+            echo "Failed to read version from package.json" >&2
+            exit 1
+          fi
+
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$'; then
+            echo "Invalid version '$VERSION' (expected semver-like value)" >&2
+            exit 1
+          fi
+
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Create tag
+        run: |
+          git tag js@v${{ steps.pkg.outputs.version }}
+          git push origin js@v${{ steps.pkg.outputs.version }}
+
+      - name: Create GitHub release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: js@v${{ steps.pkg.outputs.version }}
