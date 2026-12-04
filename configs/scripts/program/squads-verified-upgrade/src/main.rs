@@ -28,6 +28,10 @@ const COMPUTE_BUDGET_PROGRAM_ID: &str = "ComputeBudget11111111111111111111111111
 // must target this program so a tampered PDA_TX_FILE cannot inject a different
 // vault-signed instruction.
 const OTTER_VERIFY_PROGRAM_ID: &str = "verifycLy8mB96wd9wqq3WDXQwM4oU6r42Th37Db9fC";
+// Seed prefix of the otter-verify build record PDA:
+// [OTTER_VERIFY_PDA_SEED, authority, program_address].
+const OTTER_VERIFY_PDA_SEED: &[u8] = b"otter_verify";
+const SYSTEM_PROGRAM_ID: &str = "11111111111111111111111111111111";
 // squads-mpl (Squads v3) program. The genesis multisig must be owned by it;
 // pinning it prevents a bad SQUADS_MULTISIG from redirecting the submitter's
 // signature to another program.
@@ -296,7 +300,7 @@ fn extract_verified_build_instruction(
     // update (re-upload) to write the build record. Pin the 8-byte Anchor
     // discriminator to those two so a tampered file cannot swap in `close` (or
     // any other vault-signed otter-verify instruction) and still satisfy the
-    // broad program/account/signer checks below.
+    // positional account checks below.
     let discriminator: [u8; 8] = instruction
         .data
         .get(..8)
@@ -316,28 +320,54 @@ fn extract_verified_build_instruction(
         .into());
     }
 
-    // The otter-verify build record is per-program (its PDA is derived from the
-    // program address), so the program being upgraded must appear in the
-    // instruction's accounts. This rejects a record exported for a different
-    // program.
-    let references_program = instruction
-        .accounts
-        .iter()
-        .any(|meta| &meta.pubkey == expected_program);
-    if !references_program {
+    // Positional account check. otter-verify reads its accounts by position
+    // (build_params, authority, program_address, system_program) and derives the
+    // record PDA from the authority and program accounts, so a membership check
+    // is not enough: a tampered file could list the upgraded program elsewhere
+    // and put another program at the program_address slot. Pin each position to
+    // the layout `solana-verify export-pda-tx` emits.
+    let system_program = Pubkey::from_str(SYSTEM_PROGRAM_ID)?;
+    let (expected_record, _) = Pubkey::find_program_address(
+        &[
+            OTTER_VERIFY_PDA_SEED,
+            expected_uploader.as_ref(),
+            expected_program.as_ref(),
+        ],
+        &otter_verify,
+    );
+    let accounts = &instruction.accounts;
+    if accounts.len() != 4 {
         return Err(format!(
-            "verified-build instruction does not reference the upgraded program {expected_program}"
+            "verified-build instruction has {} accounts, expected 4 (build_params, authority, program_address, system_program)",
+            accounts.len()
         )
         .into());
     }
-
-    let signs = instruction
-        .accounts
-        .iter()
-        .any(|meta| &meta.pubkey == expected_uploader && meta.is_signer);
-    if !signs {
+    if accounts[0].pubkey != expected_record {
         return Err(format!(
-            "verified-build instruction does not require uploader {expected_uploader} as a signer"
+            "verified-build record account is {}, expected the PDA {expected_record} for uploader {expected_uploader} and program {expected_program}",
+            accounts[0].pubkey
+        )
+        .into());
+    }
+    if accounts[1].pubkey != *expected_uploader || !accounts[1].is_signer {
+        return Err(format!(
+            "verified-build authority account is {} (signer: {}), expected uploader {expected_uploader} as a signer",
+            accounts[1].pubkey, accounts[1].is_signer
+        )
+        .into());
+    }
+    if accounts[2].pubkey != *expected_program {
+        return Err(format!(
+            "verified-build program account is {}, expected the upgraded program {expected_program}",
+            accounts[2].pubkey
+        )
+        .into());
+    }
+    if accounts[3].pubkey != system_program {
+        return Err(format!(
+            "verified-build system program account is {}, expected {system_program}",
+            accounts[3].pubkey
         )
         .into());
     }
